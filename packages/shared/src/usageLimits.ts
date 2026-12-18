@@ -63,6 +63,7 @@ export function exhaustedUsageWindow(
     windows.some((window) => window.id === "five_hour" || window.id === "seven_day");
   const exhausted = windows.filter(
     (window) =>
+      !(provider?.driver === "acpRegistry" && window.id === "vibe_monthly_payg") &&
       !(hasClaudePlanWindows && window.id === "monthly_spend") &&
       (window.usedPercent ?? 0) >= 100 &&
       (model == null || window.modelIds === undefined || window.modelIds.includes(model)) &&
@@ -903,8 +904,8 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       columns: accounts.map(
         (account) => memberByAccount.get(account.key) ?? { account, window: null },
       ),
-      usedPercent: Math.round(clampedUsed),
-      remainingPercent: Math.round(100 - clampedUsed),
+      usedPercent: roundLimitPercent(first.id, clampedUsed),
+      remainingPercent: roundLimitPercent(first.id, 100 - clampedUsed),
       pace: meanElapsed === null ? null : paceOfShares(timedUsed, meanElapsed),
       paceRemainingPercent: meanElapsed === null ? null : Math.round((1 - meanElapsed) * 100),
       resets,
@@ -924,12 +925,18 @@ function limitsNotice(limits: ServerProviderUsageLimits): string | null {
   return limits.windows.length === 0 ? "No limits reported." : null;
 }
 
+function roundLimitPercent(id: string, percent: number) {
+  return id === "vibe_monthly" || id === "vibe_monthly_payg"
+    ? Math.round(percent * 100) / 100
+    : Math.round(percent);
+}
+
 export function remainingPercent(window: ServerProviderUsageWindow): number {
-  return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
+  return roundLimitPercent(window.id, 100 - Math.max(0, Math.min(100, window.usedPercent)));
 }
 
 export function usageLimitDisplayPercent(remaining: number, showUsed: boolean): number {
-  return showUsed ? 100 - remaining : remaining;
+  return showUsed ? Math.round((100 - remaining) * 100) / 100 : remaining;
 }
 
 function resetMillis(window: ServerProviderUsageWindow): number | null {
@@ -1013,7 +1020,12 @@ export function hasProviderUsageLimits(
   driver: ServerProvider["driver"],
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
+  instanceId?: ProviderInstanceId | null,
 ): boolean {
+  // ACP Registry is a transport shared by unrelated agents, not a shared account.
+  if (driver === "acpRegistry") {
+    return providersWithLimits(providers).some((provider) => provider.instanceId === instanceId);
+  }
   return (
     providersWithLimits(providers).some((provider) => provider.driver === driver) ||
     sources.some(
@@ -1043,13 +1055,19 @@ export function withUsageLimitsCommands(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
 ): ServerProvider[] {
+  const withLimits = providersWithLimits(providers);
   const supportedDrivers = new Set([
-    ...providersWithLimits(providers).map((provider) => provider.driver),
+    ...withLimits.map((provider) => provider.driver),
     ...sources.flatMap((source) => source.accounts.map((account) => account.driver)),
   ]);
   const unreadableSource = sources.some(unreadableHub);
   return providers.map((provider) => {
-    if (!unreadableSource && !supportedDrivers.has(provider.driver)) return provider;
+    if (
+      provider.driver === "acpRegistry"
+        ? !withLimits.includes(provider)
+        : !unreadableSource && !supportedDrivers.has(provider.driver)
+    )
+      return provider;
     const commands = (items: readonly ServerProviderSlashCommand[]) => [
       ...items.filter((command) => command.name !== USAGE_LIMITS_COMMAND.name),
       USAGE_LIMITS_COMMAND,
@@ -1124,7 +1142,9 @@ export function collectProviderUsageLimits(
     shownHubs.flatMap((source) => source.accounts.filter(routes).map((account) => account.driver)),
   );
   if (drivers.size === 0) drivers.add(selected.driver);
-  if (![...drivers].some((driver) => hasProviderUsageLimits(driver, providers, sources))) {
+  if (
+    ![...drivers].some((driver) => hasProviderUsageLimits(driver, providers, sources, instanceId))
+  ) {
     return null;
   }
   const resolveKey = accountKeyResolver([
@@ -1143,6 +1163,7 @@ export function collectProviderUsageLimits(
   >();
   for (const provider of providersWithLimits(providers)) {
     if (!drivers.has(provider.driver) || !provider.usageLimits) continue;
+    if (provider.driver === "acpRegistry" && provider.instanceId !== instanceId) continue;
     const accountKey = resolveKey(nativeReport(provider));
     if (routedKeys && (accountKey === null || !routedKeys.has(accountKey))) continue;
     const snapshot = { provider, limits: provider.usageLimits };

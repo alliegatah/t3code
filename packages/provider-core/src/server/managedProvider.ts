@@ -114,7 +114,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     readonly settings: Settings;
     readonly snapshot: ServerProvider;
     readonly getSnapshot: Effect.Effect<ServerProvider>;
-    readonly publishSnapshot: (snapshot: ServerProvider) => Effect.Effect<void>;
+    readonly publishSnapshot: (
+      snapshot: ServerProvider,
+      probedUsage?: ServerProvider["usageLimits"],
+    ) => Effect.Effect<void>;
     /**
      * Releases explicit `refresh` callers waiting for this enrichment pass without exiting the
      * fiber. Use when `enrichSnapshot` also keeps a long-lived stream open after initial work.
@@ -179,6 +182,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const publishEnrichedSnapshot = Effect.fn("publishEnrichedSnapshot")(function* (
     generation: number,
     nextSnapshot: ServerProvider,
+    probedUsage?: ServerProvider["usageLimits"],
   ) {
     const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
       if (state.enrichmentGeneration !== generation) {
@@ -192,7 +196,12 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               ...nextSnapshot,
               auth: { ...nextSnapshot.auth, label: state.usageAuthLabel ?? undefined },
             },
-        state.snapshot.usageLimits,
+        probedUsage
+          ? resolveUsageLimitsAfterProbe({
+              published: state.snapshot.usageLimits,
+              probed: probedUsage,
+            })
+          : state.snapshot.usageLimits,
       );
       if (state.published && Equal.equals(state.snapshot, merged)) {
         return [null, state] as const;
@@ -248,7 +257,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             settings,
             snapshot,
             getSnapshot: Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot)),
-            publishSnapshot: (nextSnapshot) => publishEnrichedSnapshot(generation, nextSnapshot),
+            publishSnapshot: (nextSnapshot, probedUsage) =>
+              publishEnrichedSnapshot(generation, nextSnapshot, probedUsage),
             signalEnriched,
           }),
         ).pipe(

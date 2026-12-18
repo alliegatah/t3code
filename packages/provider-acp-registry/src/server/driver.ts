@@ -341,6 +341,7 @@ function baseSnapshot(
     status: input.settings.enabled ? input.status : "disabled",
     auth: { ...input.auth, canLogout: input.auth.canLogout ?? false },
     checkedAt: input.checkedAt,
+    ...(input.probe?.usageLimits ? { usageLimits: input.probe.usageLimits } : {}),
     setup: {
       canInstall: false,
       ...(input.documentationUrl ? { documentationUrl: input.documentationUrl } : {}),
@@ -847,6 +848,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
           : provider,
       ),
       Effect.flatMap(withLiveRuntimeState),
+      Effect.zipWith(Ref.get(enrichmentCache), (provider, { entry }) => {
+        const usageLimits = entry?.provider.usageLimits;
+        return provider.enabled && provider.installed && usageLimits
+          ? { ...provider, usageLimits }
+          : provider;
+      }),
     );
     const modelsToDiscover = Effect.fn("AcpRegistryDriver.modelsToDiscover")(function* (
       provider: ServerProvider,
@@ -1057,6 +1064,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       // Inspection may fetch the registry when its disk cache is missing; creation must not wait on that.
       initialSnapshot: () => buildInitialAcpRegistrySnapshot(readinessInput),
       checkProvider,
+      // Bypass the catalog TTL for explicit usage refreshes, retaining the last reading during startup.
+      invalidateUsageCache: Ref.update(enrichmentCache, (cache) =>
+        cache.entry
+          ? { generation: cache.generation + 1, entry: { ...cache.entry, expiresAt: 0 } }
+          : cache,
+      ),
       enrichSnapshot: Effect.fn("enrichSnapshot")(function* ({
         snapshot,
         getSnapshot,
@@ -1124,7 +1137,10 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                   }
                 }
               }
-              yield* publishSnapshot(yield* withLiveRuntimeState(provider));
+              yield* publishSnapshot(
+                yield* withLiveRuntimeState(provider),
+                fresh ? provider.usageLimits : undefined,
+              );
             }),
           );
         const enrichment = enrichProviderCached(targetSnapshot, publishEnriched);

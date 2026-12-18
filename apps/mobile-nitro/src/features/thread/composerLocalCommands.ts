@@ -137,6 +137,7 @@ export function useComposerLocalCommands(
         provider.driver,
         config?.providers ?? [],
         config?.usageLimitSources ?? [],
+        provider.instanceId,
       ),
     hasCompactableConversation: hasThread && shell?.latestUserMessageAt != null,
     codexFeedback: hasThread && provider?.driver === "codex",

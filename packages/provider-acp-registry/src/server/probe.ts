@@ -10,6 +10,7 @@ import {
   type AcpRegistryProbeModel,
   type AcpRegistryUrlAuthAction,
   type ProviderInstanceId,
+  type ServerProviderUsageLimits,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
@@ -42,6 +43,8 @@ import {
 } from "@t3tools/provider-acp/server/sessionConfig";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+
+import { isMistralVibe, readMistralVibeUsage } from "./mistralVibe.ts";
 
 const MAX_AUTH_METHODS = 32;
 const MAX_MODELS = 256;
@@ -419,6 +422,7 @@ export interface AcpRegistryConfigurationProbeInput {
 type AcpRegistryManagementInput = AcpRegistryConfigurationProbeInput;
 
 export interface AcpRegistryConfigurationProbeResult {
+  readonly usageLimits?: ServerProviderUsageLimits;
   readonly supportsAudioInput?: boolean;
   readonly probe: AcpRegistryProbeResult;
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
@@ -709,7 +713,11 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
     );
     return yield* Effect.gen(function* () {
       const session = yield* openSession;
+      const usageLimits = isMistralVibe(input.settings)
+        ? yield* readMistralVibeUsage(session.runtime, session.started.sessionId)
+        : undefined;
       const result: AcpRegistryConfigurationProbeResult = {
+        ...(usageLimits ? { usageLimits } : {}),
         probe: acpRegistryProbeResult(
           input.instanceId,
           session.started,

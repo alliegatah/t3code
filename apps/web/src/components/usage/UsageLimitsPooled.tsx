@@ -762,7 +762,12 @@ function PoolSection({
   readonly links: readonly ExternalUsageLink[];
 }) {
   const color = barColor(pool.driver);
-  const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
+  const isVibe =
+    pool.driver === "acpRegistry" &&
+    pool.windows.every(({ id }) => id === "vibe_monthly" || id === "vibe_monthly_payg");
+  const label = isVibe
+    ? "Mistral Vibe"
+    : (providerClients.get(pool.driver)?.label ?? String(pool.driver));
   const windows = displayLimitWindows(pool);
   const m = useMessages();
   return (
@@ -771,6 +776,7 @@ function PoolSection({
         <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
           <ProviderInstanceIcon
             driverKind={pool.driver}
+            acpRegistryAgentId={isVibe ? "mistral-vibe" : undefined}
             displayName={label}
             indicatorBackground="var(--background)"
             className="size-5"

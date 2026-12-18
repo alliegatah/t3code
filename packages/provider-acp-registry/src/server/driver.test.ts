@@ -581,13 +581,15 @@ import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
-  const { id, method } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
   if (method === "initialize") {
     send({
       id,
       result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [], agentInfo: { name: "fake", version: "1.5.9" } },
     });
+  } else if (method === "_account/read" && params.sessionId === "probe-session" && process.argv[3]) {
+    send({ id, result: { status: "ready", plan: { kind: "chat" }, budget: JSON.parse(readFileSync(process.argv[3], "utf8")) } });
   } else if (method === "session/new") {
     const modelIds = JSON.parse(readFileSync(process.argv[2], "utf8"));
     send({
@@ -700,6 +702,74 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         installed: false,
         message: "Checking ACP Registry agent readiness...",
       });
+    }),
+  );
+
+  it.effect("reads Vibe's monthly plan on discovery and refreshes before the catalog expires", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-vibe-" });
+      const agentPath = path.join(directory, "agent.mjs");
+      const modelsPath = path.join(directory, "models.json");
+      const budgetPath = path.join(directory, "budget.json");
+      yield* fileSystem.writeFileString(agentPath, fakeAgentSource);
+      yield* fileSystem.writeFileString(modelsPath, JSON.stringify(["model-a", "model-b"]));
+      const setBudget = (budget: unknown) =>
+        fileSystem.writeFileString(budgetPath, JSON.stringify(budget));
+      yield* setBudget({ usagePercentage: 0.096, resetAt: "2027-01-18T00:00:00Z" });
+      const instance = yield* AcpRegistryDriver.create({
+        instanceId: identity.instanceId,
+        displayName: "Mistral Vibe",
+        enabled: true,
+        environment: [],
+        config: decodeSettings({ agentId: "mistral-vibe" }),
+      }).pipe(
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+          ...catalogWithInspection({
+            status: "ready",
+            agentId: "mistral-vibe",
+            version: "3.2.4",
+            distribution: "binary",
+          }),
+          resolve: () =>
+            Effect.succeed({
+              distribution: "binary" as const,
+              spawn: { command: process.execPath, args: [agentPath, modelsPath, budgetPath] },
+            }),
+        }),
+      );
+      const waitForUsage = (used: number) =>
+        instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === used),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      const first = yield* waitForUsage(0.096);
+      yield* instance.snapshot.refresh;
+      yield* Fiber.join(first);
+      const reading = (yield* instance.snapshot.getSnapshot).usageLimits;
+      expect(reading?.windows).toEqual([
+        {
+          id: "vibe_monthly",
+          label: "Vibe monthly",
+          kind: "monthly",
+          usedPercent: 0.096,
+          resetsAt: "2027-01-18T00:00:00.000Z",
+        },
+      ]);
+      yield* setBudget({ usagePercentage: 124, paygEnabled: true, resetAt: "bad date" });
+      const second = yield* waitForUsage(100);
+      yield* instance.snapshot.refreshUsage!();
+      yield* Fiber.join(second);
+      expect((yield* instance.snapshot.getSnapshot).usageLimits?.windows).toEqual([
+        {
+          id: "vibe_monthly_payg",
+          label: "Vibe monthly (paid overage)",
+          kind: "monthly",
+          usedPercent: 100,
+        },
+      ]);
     }),
   );
 

@@ -21,6 +21,7 @@ import {
   paceOf,
   paceRemainingPercent,
   usageLimitDisplayPercent,
+  remainingPercent,
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
@@ -52,6 +53,33 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
     ...overrides,
   };
 }
+
+it("keeps small Vibe readings and paid overages scoped to their ACP instance", () => {
+  const driver = ProviderDriverKind.make("acpRegistry");
+  const monthly = { ...window, id: "vibe_monthly", kind: "monthly", usedPercent: 0.096 } as const;
+  const vibe = provider({
+    driver,
+    instanceId: ProviderInstanceId.make("vibe"),
+    usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [monthly] },
+  });
+  const other = provider({ driver, instanceId: ProviderInstanceId.make("other") });
+  const providers = withUsageLimitsCommands([vibe, other], []);
+  expect(providers[0]?.slashCommands.map((command) => command.name)).toContain("usage-limits");
+  expect(providers[1]?.slashCommands).toEqual([]);
+  expect(collectProviderUsageLimits(other.instanceId, providers, [], now)).toBeNull();
+  expect(collectProviderUsageLimits(vibe.instanceId, providers, [], now)?.accounts).toHaveLength(1);
+  expect(usageLimitDisplayPercent(remainingPercent(monthly), true)).toBe(0.1);
+  const exhausted = (id: string) =>
+    exhaustedUsageWindow(
+      {
+        ...vibe,
+        usageLimits: { checkedAt: vibe.checkedAt, windows: [{ ...monthly, id, usedPercent: 100 }] },
+      },
+      now,
+    );
+  expect(exhausted("vibe_monthly")).toBeDefined();
+  expect(exhausted("vibe_monthly_payg")).toBeUndefined();
+});
 
 describe("new thread model fallback", () => {
   const selection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };
